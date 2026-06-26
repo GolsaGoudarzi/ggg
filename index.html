@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Audio to Desmos Converter (CodePen Secure)</title>
+<style>
+body {
+font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+background-color: #121212;
+color: #e0e0e0;
+padding: 30px;
+max-width: 800px;
+margin: 0 auto;
+}
+h1 { color: #00adb5; }
+.box {
+background-color: #1e1e1e;
+padding: 20px;
+border-radius: 8px;
+margin-bottom: 20px;
+border: 1px solid #333;
+}
+button {
+background-color: #00adb5;
+color: white;
+border: none;
+padding: 12px 24px;
+font-size: 16px;
+border-radius: 4px;
+cursor: pointer;
+font-weight: bold;
+}
+button:disabled { background-color: #444; cursor: not-allowed; }
+textarea {
+width: 100%;
+height: 200px;
+background-color: #111;
+color: #00ff66;
+font-family: monospace;
+padding: 10px;
+border-radius: 4px;
+border: 1px solid #444;
+box-sizing: border-box;
+}
+.progress-bar {
+width: 100%;
+background-color: #333;
+height: 10px;
+border-radius: 5px;
+overflow: hidden;
+margin-top: 10px;
+}
+.progress-fill {
+width: 0%;
+height: 100%;
+background-color: #00ff66;
+}
+</style>
+</head>
+<body>
+
+<h1>🎵 Audio to Desmos Frequency Exporter</h1>
+<p><strong>Note:</strong> Due to CodePen security limitations, please upload a <strong>.wav</strong> file format for this to process correctly.</p>
+
+<div class="box">
+<input type="file" id="audio-file" accept="audio/wav, audio/x-wav">
+<br><br>
+<button id="process-btn">Analyze & Generate Desmos Data</button>
+
+<p id="status">Please choose a .wav file and click Analyze.</p>
+<div class="progress-bar"><div class="progress-fill" id="progress-bar-fill"></div></div>
+</div>
+
+<div class="box">
+<h3>Desmos Copy-Paste Data:</h3>
+<textarea id="output" readonly placeholder="Your Desmos data will appear here..."></textarea>
+</div>
+
+<script>
+const fileInput = document.getElementById('audio-file');
+const processBtn = document.getElementById('process-btn');
+const statusText = document.getElementById('status');
+const progressBarFill = document.getElementById('progress-bar-fill');
+const outputText = document.getElementById('output');
+
+let fileArrayBuffer = null;
+
+fileInput.addEventListener('change', (e) => {
+const file = e.target.files[0];
+if (!file) return;
+
+statusText.innerText = "Reading file data binary structures...";
+const reader = new FileReader();
+reader.onload = (event) => {
+fileArrayBuffer = event.target.result;
+statusText.innerText = "File loaded into raw memory. Ready to extract frequencies!";
+progressBarFill.style.width = "100%";
+};
+reader.readAsArrayBuffer(file);
+});
+
+processBtn.addEventListener('click', () => {
+if (!fileArrayBuffer) {
+alert("Please select a .wav audio file first!");
+return;
+}
+
+processBtn.disabled = true;
+statusText.innerText = "Reading WAV Header channels directly...";
+progressBarFill.style.width = "0%";
+
+// Parse WAV manually to completely bypass browser decodeAudioData sandboxes!
+const view = new DataView(fileArrayBuffer);
+
+// Check WAV magic headers ('RIFF' and 'WAVE')
+if (view.getUint32(0, false) !== 0x52494646 || view.getUint32(8, false) !== 0x57415645) {
+statusText.innerText = "Error: This file is not a valid standard uncompressed WAV file. Please convert your track to .wav format.";
+processBtn.disabled = false;
+return;
+}
+
+// Read basic PCM metadata parameters directly from binary positions
+const numChannels = view.getUint16(22, true);
+const sampleRate = view.getUint32(24, true);
+const bitsPerSample = view.getUint16(34, true);
+
+// Locate the 'data' subchunk audio block inside the file
+let offset = 12;
+let dataOffset = -1;
+let dataLength = 0;
+
+while (offset < view.byteLength - 8) {
+const chunkId = view.getUint32(offset, false);
+const chunkSize = view.getUint32(offset + 4, true);
+if (chunkId === 0x64617461) { // 'data' chunk found
+dataOffset = offset + 8;
+dataLength = chunkSize;
+break;
+}
+offset += 8 + chunkSize;
+}
+
+if (dataOffset === -1) {
+statusText.innerText = "Error: Failed to trace raw audio data PCM positions inside the WAV structure.";
+processBtn.disabled = false;
+return;
+}
+
+// Safely parse 16-bit sound metrics
+let floatSamples = [];
+if (bitsPerSample === 16) {
+const totalSamplesCount = Math.floor(dataLength / 2);
+floatSamples = new Float32Array(Math.floor(totalSamplesCount / numChannels));
+let sampleIdx = 0;
+for (let i = dataOffset; i < dataOffset + dataLength && sampleIdx < floatSamples.length; i += 2 * numChannels) {
+const intSample = view.getInt16(i, true);
+floatSamples[sampleIdx++] = intSample / 32768.0; // scale normalization
+}
+} else {
+statusText.innerText = "Error: Please use a standard 16-bit format WAV file.";
+processBtn.disabled = false;
+return;
+}
+
+statusText.innerText = "Raw sound arrays mapped. Extracting harmonic frequencies...";
+
+// Setup parameters for manual pitch tracking analysis
+const maxDuration = Math.min(floatSamples.length / sampleRate, 15); // limit to 15 seconds max
+const totalSamplesToProcess = Math.floor(maxDuration * sampleRate);
+const fftSize = 2048;
+const hopSize = Math.floor(sampleRate * 0.05); // evaluate notes every 0.05 seconds
+
+let desmosPoints = [];
+let currentSample = 0;
+
+function processWavChunk() {
+const limit = Math.min(currentSample + (sampleRate * 2), totalSamplesToProcess);
+
+while (currentSample < limit && (currentSample + fftSize) < floatSamples.length) {
+const timeIdx = (currentSample / sampleRate).toFixed(2);
+
+// Direct mathematical Pitch Detection Autocorrelation loop (No audio nodes required!)
+let bestOffset = -1;
+let bestCorrelation = -1;
+const minOffset = Math.floor(sampleRate / 1000); // Max pitch tracking around 1000Hz
+const maxOffset = Math.floor(sampleRate / 65); // Min pitch tracking around 65Hz
+
+let rms = 0;
+for (let i = 0; i < fftSize; i++) {
+rms += floatSamples[currentSample + i] * floatSamples[currentSample + i];
+}
+rms = Math.sqrt(rms / fftSize);
+
+if (rms > 0.015) { // process if audio slice isn't totally silent
+for (let dOffset = minOffset; dOffset < maxOffset; dOffset++) {
+let correlation = 0;
+for (let i = 0; i < fftSize / 2; i++) {
+correlation += Math.abs(floatSamples[currentSample + i] - floatSamples[currentSample + i + dOffset]);
+}
+if (bestCorrelation === -1 || correlation < bestCorrelation) {
+bestCorrelation = correlation;
+bestOffset = dOffset;
+}
+}
+
+const frequency = sampleRate / bestOffset;
+if (frequency > 65 && frequency < 1200) {
+desmosPoints.push((${timeIdx}, ${frequency.toFixed(1)}));
+}
+}
+currentSample += hopSize;
+}
+
+const progressPercent = Math.min((currentSample / totalSamplesToProcess) * 100, 100).toFixed(0);
+statusText.innerText = Calculating pitches: ${progressPercent}% complete...; progressBarFill.style.width = ``${progressPercent}%;
+
+if (currentSample < totalSamplesToProcess && (currentSample + fftSize) < floatSamples.length) {
+setTimeout(processWavChunk, 1);
+} else {
+statusText.innerText = "Formatting results successfully!";
+if (desmosPoints.length === 0) {
+outputText.value = "Analysis complete, but no distinct melodies were tracked. Ensure the file has an active, clear melody line.";
+} else {
+let formula = "L = [" + desmosPoints.join(",") + "]\n";
+formula += "L\n";
+formula += "# Step 1: Click directly on the expression line above in Desmos.\n";
+formula += "# Step 2: Press Alt+T (Win) or Option+T (Mac) for Audio Trace.\n";
+formula += "# Step 3: Press Spacebar to play!";
+
+outputText.value = formula;
+statusText.innerText = Success! Generated ${desmosPoints.length} math nodes.;
+alert("🎉 Audio tracking calculation complete! Your Desmos code arrays are ready below.");
+}
+processBtn.disabled = false;
+}
+}
+
+setTimeout(processWavChunk, 10);
+});
+</script>
+</body>
+</html>
